@@ -16,12 +16,14 @@ import json
 import os
 import subprocess
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agents_uret  # noqa: E402
 import ayar  # noqa: E402
 import bekci  # noqa: E402
+import dagitici  # noqa: E402
 
 KOK = ayar.KOK
 
@@ -201,6 +203,18 @@ def _kuru_bas(takim, fm, kosu, zaman, metin):
     print("  → claude çağrılmadı, hiçbir dosya yazılmadı.")
 
 
+def _kosu_butcesi(fm, kalan):
+    """Takım kendi sınırını düşürebilir, şirket tavanını yükseltemez."""
+    tavan = Decimal(str(ayar.KOSU_BUTCESI_USD))
+    try:
+        istenen = Decimal(str(fm.get("butce_usd", tavan)))
+    except InvalidOperation:
+        return None
+    if not istenen.is_finite() or istenen <= 0:
+        return None
+    return str(min(istenen, tavan, kalan).normalize())
+
+
 def kos(takim, kuru=False, zorla=False):
     zaman = ayar.simdi_iso()
     fm = ayar.takim_bilgisi(takim)
@@ -208,6 +222,22 @@ def kos(takim, kuru=False, zorla=False):
         print(f"takım yok: {takim}")
         return 0
     kosu = kosu_yolu(takim, zaman)
+    # Gerçek koşuda main kilidi aldı. Sırada beklerken başka bir takım harcamış olabilir.
+    kalan, engel = dagitici.gunluk_pay(KOK, takim, zaman[:10])
+    if not engel:
+        butce = _kosu_butcesi(fm, kalan)
+        if butce is None:
+            engel = "butce_usd sonlu ve pozitif bir sayı olmalı"
+        else:
+            fm = {**fm, "butce_usd": butce}
+    if engel:
+        print(f"{takim}: atlandı — {engel}")
+        if not kuru:
+            ayar.durum_guncelle(takim, {"son_sonuc": "atlandi"})
+        return 0
+    if not kuru and kosu.exists():
+        print(f"{takim}: atlandı — bu dakika için koşu kaydı zaten var")
+        return 0
     metin = istem(takim, fm, kosu, zaman)
     if kuru:
         _kuru_bas(takim, fm, kosu, zaman, metin)

@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -107,14 +108,32 @@ def bugunku_kosu_sayisi(kok, takim, bugun):
 
 def gunluk_maliyet(kok, bugun):
     """Bugünkü bütün koşu kayıtlarındaki `maliyet: N USD` satırlarının toplamı."""
-    toplam = 0.0
+    return float(_kayit_toplami(kok, bugun))
+
+
+def _kayit_toplami(kok, bugun):
+    """Kalan bütçeyi hesaplarken kuruş altı tutarları da ondalık olarak topla."""
+    toplam = Decimal(0)
     for kosu in sorted((Path(kok) / "takimlar").glob(f"*/kosu/{bugun}*.md")):
         for ham in MALIYET_DESENI.findall(kosu.read_text(encoding="utf-8", errors="ignore")):
             try:
-                toplam += float(ham)
-            except ValueError:
+                toplam += Decimal(ham)
+            except InvalidOperation:
                 continue
     return toplam
+
+
+def gunluk_pay(kok, takim, bugun):
+    """Kuyruktan ve mesai saatinden bağımsız bütçe ve takım kontrolü."""
+    sayi = bugunku_kosu_sayisi(kok, takim, bugun)
+    if sayi >= ayar.GUNLUK_KOSU_TAVANI:
+        return None, f"günlük koşu tavanı: bugün {sayi} koşu (tavan {ayar.GUNLUK_KOSU_TAVANI})"
+    maliyet = _kayit_toplami(kok, bugun)
+    kalan = Decimal(str(ayar.GUNLUK_MALIYET_TAVANI_USD)) - maliyet
+    if kalan <= 0:
+        return None, (f"günlük bütçe doldu: {maliyet:.2f} USD "
+                      f"(tavan {ayar.GUNLUK_MALIYET_TAVANI_USD:.0f} USD)")
+    return kalan, None
 
 
 def tetik_karari(kok, takim, simdi):
@@ -133,14 +152,9 @@ def tetik_karari(kok, takim, simdi):
         gecen = int((simdi - son_kosu).total_seconds() // 60)
         if gecen < ayar.KOSULAR_ARASI_DK:
             return False, f"{ayar.KOSULAR_ARASI_DK} dk kuralı: {gecen} dk önce koştu"
-    bugun = simdi.strftime("%Y-%m-%d")
-    sayi = bugunku_kosu_sayisi(kok, takim, bugun)
-    if sayi >= ayar.GUNLUK_KOSU_TAVANI:
-        return False, f"günlük koşu tavanı: bugün {sayi} koşu (tavan {ayar.GUNLUK_KOSU_TAVANI})"
-    maliyet = gunluk_maliyet(kok, bugun)
-    if maliyet >= ayar.GUNLUK_MALIYET_TAVANI_USD:
-        return False, (f"günlük bütçe doldu: {maliyet:.2f} USD "
-                       f"(tavan {ayar.GUNLUK_MALIYET_TAVANI_USD:.0f} USD)")
+    _, engel = gunluk_pay(kok, takim, simdi.strftime("%Y-%m-%d"))
+    if engel:
+        return False, engel
     ne_zaman = f"son koşu {int((simdi - son_kosu).total_seconds() // 60)} dk önce" if son_kosu else "bugün hiç koşmadı"
     return True, f"kuyrukta {bekleyen} bekleyen madde; {ne_zaman}"
 
